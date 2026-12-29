@@ -274,5 +274,98 @@ void main() {
       );
       expect(firstWallet.balance, firstInitial + 75000);
     });
+
+    test('clearAllTransactions wipes transactions, wallet balances, notifications, and subscription paid status while preserving profile & setup', () async {
+      final provider = TransactionProvider();
+      await provider.loadData();
+
+      await provider.updateProfile(name: 'Ian Preserved', phone: '0811111111');
+      await provider.updateOverallBudget(3000000);
+      final walletId = provider.wallets.first.id;
+
+      await provider.addTransaction(
+        title: 'Gaji Bulan Ini',
+        amount: 2500000,
+        type: TransactionType.income,
+        categoryName: 'Lainnya',
+        categoryId: 'other_inc',
+        walletId: walletId,
+      );
+      await provider.addSubscription(
+        name: 'Cloud Storage',
+        amount: 29000,
+        billingDay: 10,
+        categoryId: 'cat_bills',
+        categoryName: 'Tagihan & Utilitas',
+        walletId: walletId,
+      );
+      await provider.paySubscription(
+        provider.subscriptions.first.id,
+        walletId: walletId,
+      );
+      provider.addActivityNotification(
+        title: 'Aktivitas Lama',
+        message: 'Pesan lama',
+        type: TransactionType.income,
+        amount: 2500000,
+      );
+
+      expect(provider.transactions, isNotEmpty);
+      expect(provider.activityNotifications, isNotEmpty);
+      expect(provider.subscriptions.first.lastPaidDate, isNotNull);
+
+      await provider.clearAllTransactions();
+
+      expect(provider.transactions, isEmpty);
+      expect(provider.wallets.every((w) => w.balance == 0.0), isTrue);
+      expect(provider.activityNotifications, isEmpty);
+      expect(provider.pendingNotifications, isEmpty);
+      expect(provider.subscriptions.first.lastPaidDate, isNull);
+      // Preserved data: profile, wallet structure, categories, budget
+      expect(provider.userName, 'Ian Preserved');
+      expect(provider.userPhone, '0811111111');
+      expect(provider.wallets, isNotEmpty);
+      expect(provider.categories, isNotEmpty);
+      expect(provider.budget.overallMonthlyLimit, 3000000);
+
+      // Verify persistence after simulated app restart
+      final restartedProvider = TransactionProvider();
+      await restartedProvider.loadData();
+      expect(restartedProvider.transactions, isEmpty);
+      expect(restartedProvider.wallets.every((w) => w.balance == 0.0), isTrue);
+      expect(restartedProvider.userName, 'Ian Preserved');
+    });
+
+    test('applyCloudSnapshot with explicit empty transactions resets stale local transactions and zeroed cloud wallets', () async {
+      final provider = TransactionProvider();
+      await provider.loadData();
+      final walletId = provider.wallets.first.id;
+
+      await provider.addTransaction(
+        title: 'Gaji Lama',
+        amount: 700000,
+        type: TransactionType.income,
+        categoryName: 'Lainnya',
+        categoryId: 'other_inc',
+        walletId: walletId,
+      );
+      expect(provider.transactions, isNotEmpty);
+      expect(provider.wallets.first.balance, greaterThan(0));
+
+      provider.applyCloudSnapshot(
+        wallets: [
+          WalletModel(
+            id: walletId,
+            name: provider.wallets.first.name,
+            type: provider.wallets.first.type,
+            balance: 0.0,
+          ),
+        ],
+        transactions: [],
+      );
+
+      expect(provider.transactions, isEmpty);
+      expect(provider.wallets.first.balance, 0.0);
+    });
   });
 }

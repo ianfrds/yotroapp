@@ -1,7 +1,7 @@
 name: money_tracker
 description: A minimalist dark mode Money Tracker app built with Flutter and Forui.
 publish_to: 'none'
-version: 2.0.11+19
+version: 2.0.12+20
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -28,6 +28,7 @@ dependencies:
   package_info_plus: ^10.2.2
   open_filex: ^4.7.0
   encrypt: ^5.0.3
+  lottie: ^3.8.2
 
 dev_dependencies:
   flutter_test:
@@ -39,3 +40,4 @@ flutter:
   assets:
     - assets/images/
     - assets/icon/
+    - assets/animations/streak_flame.json

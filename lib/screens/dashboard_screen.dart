@@ -25,6 +25,7 @@ import 'financial_analysis_screen.dart';
 import 'split_bill_screen.dart';
 import 'subscriptions_screen.dart';
 import 'notifications_center_screen.dart';
+import 'recording_streak_screen.dart';
 import 'onboarding_profile_screen.dart';
 
 class DashboardScreen extends StatelessWidget {
@@ -166,6 +167,9 @@ class DashboardScreen extends StatelessWidget {
             ],
           ),
         ),
+        const SizedBox(width: 8),
+        RecordingStreakButton(days: provider.recordingStreak),
+        const SizedBox(width: 8),
         Stack(
           clipBehavior: Clip.none,
           children: [

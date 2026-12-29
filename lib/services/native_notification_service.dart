@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart' show kIsWeb, debugPrint;
+import 'package:flutter/material.dart' show DateUtils;
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/data/latest_all.dart' as tz;
 import 'package:timezone/timezone.dart' as tz;
@@ -171,7 +173,51 @@ class NativeNotificationService {
     }
   }
 
-  Future<void> scheduleDailyReminder({
+  static const _dailyReminderChannel = MethodChannel('yotro/daily_reminders');
+  Future<void> _dailyReminderUpdate = Future.value();
+  bool _legacyAndroidRemindersCleared = false;
+
+  Future<void> replaceDailyReminders({
+    required List<String> times,
+    DateTime? skipDay,
+  }) {
+    if (!_isSupportedMobile) return Future.value();
+    _dailyReminderUpdate = _dailyReminderUpdate.then((_) async {
+      try {
+        if (!_isInitialized) await initialize();
+        if (Platform.isAndroid) {
+          if (!_legacyAndroidRemindersCleared) {
+            await _cancelLegacyDailyReminders();
+            _legacyAndroidRemindersCleared = true;
+          }
+          await _dailyReminderChannel.invokeMethod<void>('replace', {
+            'times': times,
+            'skipDay': skipDay?.toIso8601String().split('T').first,
+          });
+          return;
+        }
+
+        await _cancelLegacyDailyReminders();
+        final skipToday = skipDay != null && DateUtils.isSameDay(skipDay, DateTime.now());
+        for (var i = 0; i < times.length; i++) {
+          final parts = times[i].split(':');
+          await _scheduleLegacyDailyReminder(
+            id: 8880 + i,
+            hour: int.tryParse(parts[0]) ?? 18,
+            minute: int.tryParse(parts.length > 1 ? parts[1] : '0') ?? 0,
+            title: 'Pengingat Transaksi Harian',
+            body: 'Kamu belum mencatat transaksi hari ini. Yuk catat di Yotro!',
+            skipToday: skipToday,
+          );
+        }
+      } catch (error) {
+        debugPrint('Error updating daily reminders: $error');
+      }
+    });
+    return _dailyReminderUpdate;
+  }
+
+  Future<void> _scheduleLegacyDailyReminder({
     int id = _dailyReminderId,
     required int hour,
     required int minute,
@@ -231,27 +277,12 @@ class NativeNotificationService {
     }
   }
 
-  Future<void> cancelDailyReminder({int id = _dailyReminderId}) async {
-    if (!_isSupportedMobile) return;
-    try {
-      await _localNotifications.cancel(id: id);
-      debugPrint('Daily reminder #$id cancelled');
-    } catch (e) {
-      debugPrint('Error cancelling daily reminder: $e');
-    }
-  }
-
-  Future<void> cancelAllDailyReminders({int maxCount = 20}) async {
-    if (!_isSupportedMobile) return;
-    try {
-      await _localNotifications.cancel(id: _dailyReminderId);
-      await _localNotifications.cancel(id: 8889);
-      for (int i = 0; i < maxCount; i++) {
-        await _localNotifications.cancel(id: 8880 + i);
+  Future<void> _cancelLegacyDailyReminders() async {
+    final pending = await _localNotifications.pendingNotificationRequests();
+    for (final reminder in pending) {
+      if (reminder.id >= 8880 && reminder.id < 9990) {
+        await _localNotifications.cancel(id: reminder.id);
       }
-      debugPrint('All daily reminders (8880..${8880 + maxCount - 1}) cancelled');
-    } catch (e) {
-      debugPrint('Error cancelling all daily reminders: $e');
     }
   }
 

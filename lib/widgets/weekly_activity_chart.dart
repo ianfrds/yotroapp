@@ -297,13 +297,18 @@ class _WeeklyActivityChartState extends State<WeeklyActivityChart> {
                         ),
                       ),
                     ),
-                    Text(
-                      'Minggu ${safeWeekIndex + 1} (${_formatDateRange(currentWeek.start, currentWeek.end)})',
-                      style: GoogleFonts.manrope(
-                        color: isDark ? const Color(0xFF8CA7C5) : const Color(0xFF475569),
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: -0.1,
+                    Expanded(
+                      child: Text(
+                        'Minggu ${safeWeekIndex + 1} (${_formatDateRange(currentWeek.start, currentWeek.end)})',
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.manrope(
+                          color: isDark ? const Color(0xFF8CA7C5) : const Color(0xFF475569),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.1,
+                        ),
                       ),
                     ),
                     InkWell(

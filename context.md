@@ -31,9 +31,11 @@ money-tracker/
 │   └── workflows/
 │       └── build-apk.yml           # CI test/build APK-only dengan signing sementara; tidak menerbitkan GitHub Release
 ├── android/                        # Android harness (AGP 8.11.1, Kotlin 2.2.21, SDK 37, AndroidX)
+│   ├── app/src/main/kotlin/com/moneytracker/app/DailyReminderReceiver.kt # Alarm Android satu kali yang menjadwalkan slot berikutnya
 │   ├── app/proguard-rules.pro      # Aturan ProGuard terdokumentasi; release pemulihan tidak menjalankan minify/shrink R8
 │   └── key.properties.example      # Template konfigurasi signing; key asli wajib private/diabaikan Git
 ├── assets/
+│   ├── animations/streak_flame.json # Komposisi Lottie api dari pengguna
 │   ├── icon/                       # Quick action vector SVGs (Analisis.svg, Budget.svg, Dompet.svg, Split Bill.svg, Tagihan.svg)
 │   └── images/                     # Master assets (app_icon.png, google_logo.png, logo.png, logo_splash.png, onboarding_bg.png, onboarding_bg.jpg)
 ├── web/
@@ -92,7 +94,7 @@ money-tracker/
 │   │   ├── backup_storage_service.dart # Export/Download berkas cadangan JSON lintas platform (Web & Android)
 │   │   ├── backup_storage_stub.dart    # Implementasi ekspor cadangan via temporary file & system share sheet (Android/iOS)
 │   │   ├── backup_storage_web.dart     # Implementasi unduh berkas cadangan via Blob & HTML anchor download (Web)
-│   │   ├── native_notification_service.dart # Notifikasi lokal, jadwal inexact, dan listener internal yang digate capability
+│   │   ├── native_notification_service.dart # Notifikasi lokal, channel pengingat harian Android, dan pengingat tagihan
 │   │   └── receipt_scanner/        # Layanan pemindaian & parsing OCR struk belanja
 │   │       ├── receipt_parser_service.dart   # Mesin parsing cerdas teks struk (grand total vs subtotal, merchant, tanggal, auto-kategori)
 │   │       ├── receipt_scanner_service.dart  # Facade abstraksi pemindai struk lintas platform
@@ -106,6 +108,7 @@ money-tracker/
 │   │   ├── onboarding_profile_screen.dart # Layar Onboarding Data Pengguna Pertama Kali (Nama Lengkap & No Telp esensial, bebas gender, serta trigger izin notifikasi native)
 │   │   ├── main_shell.dart         # Scaffold utama dengan IndexedStack, Floating Dock, dan PopScope (double back exit / return to Beranda)
 │   │   ├── dashboard_screen.dart   # Layar Beranda (Hero Card dengan AppMonthFilterPill, Quick Action, Transaksi, bell navigates to NotificationsCenterScreen)
+│   │   ├── recording_streak_screen.dart # Tombol streak Beranda dan halaman kalender serta target pencatatan
 │   │   ├── notifications_center_screen.dart # Layar Pusat Notifikasi Mandiri (Aktivitas transaksi, status pengingat harian, tanpa kartu persetujuan usang)
 │   │   ├── transactions_screen.dart# Riwayat transaksi, pencarian, dan multi-filter
 │   │   ├── add_transaction_screen.dart # Form input/edit transaksi (Autofocus nominal, tombol + Kategori langsung & auto-select)
@@ -395,8 +398,9 @@ money-tracker/
 
 ### 3.10 Pengingat Transaksi Harian Multi-Alarm (`SettingsScreen`)
 - **Pengaturan via Bottom Sheet:** Baris Profil & Pengaturan tidak lagi menampilkan tombol waktu inline, melainkan membuka modal bottom sheet `_showDailyReminderSheet`.
-- **Dukungan Multi-Alarm:** Pengguna dapat menyetel beberapa alarm pengingat sekaligus (default: `18:00` dan `19:00`), menambah jam baru via `TimePicker`, dan menghapus alarm yang tidak diinginkan.
-- **Tersimpan di State & Notifikasi Terjadwal:** Tersimpan ke `provider.dailyReminderTimes` dan dijadwalkan dengan `AndroidScheduleMode.inexactAllowWhileIdle`, tanpa izin exact alarm berisiko tinggi.
+- **Dukungan Multi-Alarm:** Pengguna dapat menyetel beberapa alarm pengingat sekaligus (default: `18:00` dan `21:00`), menambah jam baru via `TimePicker`, dan menghapus alarm yang tidak diinginkan.
+- **Android:** Hanya alarm terdekat yang dijadwalkan. Saat alarm tiba, receiver memeriksa tanggal dan status pencatatan terbaru, lalu menjadwalkan slot berikutnya. Setelah transaksi hari ini dicatat, semua slot hari itu dilewati dan notifikasi pengingat yang masih tampil dibersihkan.
+- Android memakai alarm tepat waktu jika akses sistem sudah tersedia, dengan fallback inexact. Manifest tidak meminta izin exact alarm. Saat aplikasi pertama dibuka setelah pembaruan, alarm berulang versi lama dibatalkan. Pengingat tagihan memakai scheduler yang terpisah.
 
 ### 3.11 Preferensi Tampilan Beranda & Mode Pengeluaran Saja
 - **Mode Pengeluaran Saja (`DashboardViewMode.expenseOnly`):**
@@ -904,21 +908,13 @@ money-tracker/
      - Dialog `_confirmDeleteBudget` adaptif mereset batas anggaran global saat berada di layar Semua Pengeluaran.
 - **Validasi Uji:** Pengujian unit dan interaksi widget di `test/budget_detail_screen_test.dart` (172 tests passed 100%).
 
-### 3.34 Gamifikasi Streak Pencatatan Finansial di Profil Pengguna (Streak 🔥 Minimalist Anti-Slop)
-- **Kebutuhan:** Menghapus 3 mini statistik di bawah profil kartu akun (`Transaksi`, `Dompet`, `Bulan Ini`) di `SettingsScreen` dan menggantikannya dengan indikator *Streak Pencatatan* yang minimalis dan bersih (/antislop-ui).
-- **Implementasi Solusi:**
-  1. `lib/providers/transaction_provider.dart`:
-     - Menambahkan getter `int get recordingStreak`.
-     - Logika perhitungan: Mengambil tanggal seluruh transaksi dalam format tanggal murni (`DateTime(year, month, day)`) dan menyimpannya ke dalam `Set<DateTime>` agar transaksi jam berapapun atau transaksi berganda di hari yang sama dihitung tepat 1 hari.
-     - Streak aktif jika terdapat transaksi hari ini (`today`) ATAU kemarin (`yesterday` — memberi toleransi agar streak pengguna tidak langsung putus di pagi hari sebelum mencatat). Jika salah satu terpenuhi, perhitungan berulang mundur hari per hari (`checkDate.subtract(const Duration(days: 1))`) hingga ditemukan jeda hari tanpa transaksi.
-  2. `lib/screens/settings_screen.dart`:
-     - Menghapus method `_buildProfileStat` dan baris 3 kolom mini stats (`Transaksi`, `Dompet`, `Bulan Ini`).
-     - Menyederhanakan tampilan streak sesuai standar `/antislop-ui`:
-       - Menghilangkan kontainer bersarang, border tebal, teks motivasi generik, dan capsule pill ganda.
-       - Menggantinya dengan baris data tunggal ultra-bersih:
-         - Sisi kiri: Ikon api `🔥` (15px) bersanding dengan label teks `"Streak Pencatatan"` (`Manrope`, 12.5px, `mutedColor`).
-         - Sisi kanan: Angka streak `${provider.recordingStreak} Hari` (`Inter Tight`, 13.5px, `FontWeight.w600`, `textColor`).
-- **Validasi Uji:** Dibuat test suite komprehensif di `test/profile_streak_test.dart` (7 tests) yang menguji: 0 streak tanpa transaksi, 1 streak hari ini, 1 streak kemarin saja, 3 hari beruntun berturut-turut, streak terputus 2 hari lalu, transaksi berulang di hari yang sama tetap 1 hari, dan verifikasi baris minimal streak tanpa elemen slop di `SettingsScreen`. Seluruh test suite (179 tests) lulus 100%.
+### 3.34 Streak Pencatatan di Beranda dan Profil
+
+Detail memakai judul navigasi terpusat, hero vertikal, dan status pencatatan hari ini. Api Lottie diputar sekali pada hero streak aktif saat halaman dibuka, dengan frame diam untuk ikon kecil dan preferensi kurangi animasi. Tombol Beranda menampilkan label 12 px. Statistik berbagi satu baris dengan pemisah tipis. Minggu ini dan Target streak memakai komponen bersama `NestedCard`. Tiap segmen target menampilkan progres streak aktif dan centang rekor.
+
+- Ilustrasi api berlapis digunakan bersama oleh tombol Beranda, hero api di atas angka, serta hari aktif pada kalender. Tombol api vektor dan label jumlah hari berada di kiri lonceng Beranda. Tombol membuka halaman Streak Pencatatan berisi streak aktif, tanggal mulai, rekor, kalender Senin–Minggu, dan target 7, 14, serta 30 hari. Profil menampilkan angka aktif yang sama.
+- `TransactionProvider.recordingStreakDetails()` merangkum riwayat transaksi berdasarkan tanggal lokal. Semua jenis transaksi dihitung, satu kali per hari, dan tanggal mendatang diabaikan. Streak aktif dapat berakhir hari ini atau kemarin. Rekor memakai rangkaian terpanjang pada riwayat saat ini. Sinkronisasi mengirim timestamp transaksi dengan UTC eksplisit dan membaca hasil dalam waktu lokal perangkat agar jam sekitar tengah malam tidak menggeser hari pencatatan. Timestamp cloud lama yang sudah bergeser perlu dikoreksi berdasarkan tanggal transaksi asli.
+- Progres target mengikuti streak aktif dan tanda target tercapai mengikuti rekor. Data dihitung ulang dari transaksi yang tersimpan pada Flutter native dan Web tanpa migrasi.
 
 ### 3.35 Fitur Pengaturan Tanggal Reset Anggaran Bulanan (Custom Budget Monthly Reset Day)
 - **Kebutuhan:** Pengguna menginginkan kemampuan untuk menyetel tanggal reset bulanan pada menu Anggaran (`BudgetScreen`), misalnya tanggal 1 untuk awal bulan kalender, tanggal 25 untuk siklus gajian, atau tanggal 1–31 lainnya.
@@ -1037,6 +1033,21 @@ money-tracker/
      - Berkas [split_bill_screen.dart](split_bill_screen.dart) tetap aman dan utuh dalam codebase.
 - **Validasi Uji:** Dibuat test suite baru di `test/subscriptions_test.dart` (6 tests) yang menguji serialisasi model, kalkulasi status jatuh tempo, mutasi provider, eksekusi pembayaran otomatis, render UI widget hero commitment pod dan navigasi quick action Beranda. Seluruh test suite (215 tests) lulus 100%.
 
+### 3.40 Penghapusan Riwayat Transaksi Persisten Lintas Cloud (`clearAllTransactions`)
+- **Masalah:** Sebelumnya `clearAllTransactions()` hanya menghapus `_transactions` dan me-reset saldo `_wallets` secara lokal di `SharedPreferences`. Saat aplikasi ditutup dan dibuka ulang (`SplashScreen` -> `SupabaseSyncService.pullCloudData()`), transaksi dan saldo lama dari Supabase dimuat kembali ke perangkat.
+- **Implementasi Solusi:**
+  1. `lib/services/supabase_sync_service.dart`:
+     - Menambahkan `clearCloudTransactionsAndResetWallets()` yang menghapus seluruh baris `transactions` milik pengguna terautentikasi di Supabase, mereset `wallets.balance` ke `0.0`, mengosongkan `subscriptions.last_paid_date` menjadi `null`, dan mempertahankan tabel `profiles`, definisi dompet, kategori, serta anggaran.
+     - `pullCloudData()` kini mem-flush flag pending cloud clear terlebih dahulu sebelum menarik snapshot cloud agar riwayat yang dihapus saat offline tidak tertimpa data cloud lama.
+     - `pullCloudData()` meneruskan `transactions` kosong (`[]`) secara eksplisit ke `applyCloudSnapshot()` ketika akun cloud sudah terbentuk (`wallets`/`categories`/`budgets`/`subscriptions` ada), sehingga perangkat lain ikut sinkron ke kondisi terhapus.
+  2. `lib/providers/transaction_provider.dart`:
+     - Menambahkan state persisten `_hasPendingCloudClear` & `_pendingCloudClearUserId` (tersimpan di `SharedPreferences`) serta guard `_isClearingTransactions`.
+     - `clearAllTransactions()` menghapus `_transactions`, mereset seluruh `wallets` ke `0.0`, membersihkan `_manualWalletIds`, `_activityNotifications`, `_pendingNotifications`, dan `lastPaidDate` tagihan rutin, lalu memanggil `SupabaseSyncService.clearCloudTransactionsAndResetWallets()`.
+     - `applyCloudSnapshot()` hanya melindungi `cloudW.balance == 0.0` dari lokal non-zero ketika `transactions == null` (mencegah saldo lama menimpa saldo nol yang sah saat `transactions: []` ditarik dari cloud).
+  3. `lib/screens/settings_screen.dart`:
+     - Memperbarui dialog konfirmasi `Kosongkan Riwayat Transaksi` dengan guard anti double-tap (`isClearingTransactions`), keterangan jelas bahwa profil/kategori/dompet tetap aman, dan umpan balik status offline/cloud queue.
+- **Validasi Uji:** Menambahkan test di `test/critical_sync_persistence_test.dart` untuk memverifikasi wipe lokal/persisten, pelestarian profil & kategori/dompet/anggaran, dan sinkronisasi `applyCloudSnapshot(transactions: [])`.
+
 ---
 
 ## 4. Standar Desain & Aturan Anti-Slop (`design.md`)
@@ -1066,6 +1077,8 @@ money-tracker/
 ## 5. Cara Menjalankan & Menguji Aplikasi
 
 ### Opsi A: Browser Preview Flutter Web
+
+`web/index.html` memakai `$FLUTTER_BASE_HREF` agar Flutter dapat menyajikan preview dari root localhost dan mengisi base URL saat build.
 Bangun lalu sajikan hasil Flutter Web. Port `8080` saat ini dipakai untuk preview lokal.
 ```bash
 flutter build web --release
@@ -1099,6 +1112,15 @@ Gunakan hanya `yotro-safe-release.apk` (v1.0.3+4). APK legacy `yotro-release.apk
 ---
 
 ## 6. Status Terkini & Checklist Pengerjaan
+
+- [x] Kembalikan tombol analisis di Laporan Keuangan dan tampilan Tagihan & Langganan ke desain sebelumnya.
+- [x] Perbaiki alarm Android yang tetap muncul sesudah mencatat transaksi hari ini.
+- [x] Pertahankan tanggal lokal transaksi sekitar tengah malam saat sinkronisasi cloud.
+- [x] Bundel JSON Lottie api pengguna, kecilkan label Beranda, dan pusatkan judul detail streak.
+- [x] Gunakan `NestedCard` untuk Minggu ini dan Target streak.
+- [x] Rapikan detail streak tanpa kartu outline dan tambahkan animasi masuk pada api hero.
+- [x] Redesain hero streak dan gunakan aset api berlapis di Beranda serta kalender.
+- [x] Tambahkan tombol streak di Beranda dan halaman detail dengan kalender, rekor, serta target 7, 14, dan 30 hari.
 
 - [x] Audit akar blokir Google Play Protect: APK lama debug-signed dan mendeklarasikan service `NotificationListener` sensitif.
 - [x] Safe release v1.0.3+4 dibuat dengan release keystore RSA 4096 dan signature scheme v2/v3; key dan `key.properties` diabaikan Git.
@@ -2103,12 +2125,31 @@ Gunakan hanya `yotro-safe-release.apk` (v1.0.3+4). APK legacy `yotro-release.apk
     - ARM64 (`yotro-app.apk`): **41.2 MB** (`SHA-256: 10a68feecaf7570a1769682990a6f9b1bc55fd825bc3a6f3a286fb514ed39317`).
     - ARMv7 (`yotro-app-armv7.apk`): **35.0 MB** (`SHA-256: 03d7cae981e53e25b00c828b3d403ee564410985a29c7acc4f40919cb3ffcb6a`).
   - `build/web/yotro-app.apk` disinkronkan.
+- [x] Rilis Produksi v2.0.12+20 (Split-per-ABI Compact Release APK — Streak Pencatatan, Native AlarmManager, & Normalisasi UTC Cloud):
+  - Kenaikan versi aplikasi ke **`2.0.12+20`** (`pubspec.yaml`, `ChangelogData.currentVersion = '2.0.12'`).
+  - Perbaikan overflow `Row` navigator minggu pada `WeeklyActivityChart` (`Expanded` + ellipsis) dan batas scroll test changelog (`v1.0.5`).
+  - Seluruh **237 tests** (`flutter test`) lulus 100% (1 skipped).
+  - Kompilasi split-per-abi signed release APK sukses (termasuk perbaikan cloud clear riwayat transaksi & changelog `2.0.12`):
+    - ARM64 (`yotro-app.apk`): **42.0 MB** (`SHA-256: 8a631e115119a565c114790abebcf63f6f846a796c68e6fd187e87031ce92576`).
+    - ARMv7 (`yotro-app-armv7.apk`): **36.0 MB** (`SHA-256: b71f0159a61fd72405babe0141501d3a49a3bf61500f0a93f33790a554164bca`).
+  - `build/web/yotro-app.apk` disinkronkan.
+- [x] Fix Penghapusan Riwayat Transaksi Persisten ke Cloud (`SupabaseSyncService`, `TransactionProvider`, `SettingsScreen`):
+  - Menambahkan `SupabaseSyncService.clearCloudTransactionsAndResetWallets()` untuk menghapus baris `transactions`, menolkan saldo `wallets`, dan mereset `subscriptions.last_paid_date` di Supabase tanpa menghapus `profiles`, kategori, daftar dompet, atau anggaran.
+  - Menambahkan state persisten `_hasPendingCloudClear` / `_pendingCloudClearUserId` pada `TransactionProvider` agar hapus riwayat saat offline tetap tersinkron ke cloud sebelum `pullCloudData()` berjalan pada cold start berikutnya.
+  - Memperbaiki `pullCloudData()` & `applyCloudSnapshot()` agar `transactions: []` dari akun cloud yang sudah ada ikut mengosongkan cache transaksi & saldo lama alih-alih dianggap `null`.
+  - Menambahkan guard anti double-tap & info status offline/cloud pada sheet `Kosongkan Riwayat Transaksi` di `SettingsScreen`.
 - [x] File handover AI context di `context.md`.
 - [x] Aturan otomatisasi workspace agent di `AGENTS.md` dan `GEMINI.md` (auto-sync `context.md`).
 
 ---
 
 ## 7. Instruksi untuk AI Coding Assistant Selanjutnya
+
+Minggu ini dan Target streak memakai token bawaan `NestedCard`. Animasi pembukaan hanya digunakan di hero halaman detail. Aset Lottie untuk indikator dan detail streak berada di `assets/animations/streak_flame.json` dan dimuat dari bundel lokal. Streak Beranda dan Profil berbagi aturan di `TransactionProvider`. Pertahankan tanggal lokal dan toleransi sampai kemarin saat mengubah tampilan atau perhitungan. Gunakan ISO 8601 UTC eksplisit untuk timestamp transaksi pada payload cloud.
+
+Pengingat harian Android menggunakan `DailyReminderReceiver` dan diperbarui saat histori lokal atau cloud berubah. Android dapat menunda fallback inexact. Pertahankan izin APK yang ada.
+
+Pada fitur **Kosongkan Riwayat Transaksi**, `TransactionProvider.clearAllTransactions()` memanggil `SupabaseSyncService.clearCloudTransactionsAndResetWallets()` dan menyimpan `_hasPendingCloudClear` / `_pendingCloudClearUserId` di `SharedPreferences` agar penghapusan saat offline tetap ter-flush sebelum `pullCloudData()` menarik data cloud (sementara tabel `profiles`, kategori, struktur dompet, dan budget tetap dipertahankan).
 
 Saat melanjutkan proyek ini:
 1. **Kebijakan Git & Push Manual (MANDATORI):**
@@ -2140,7 +2181,7 @@ Saat melanjutkan proyek ini:
 8. **In-App OTA Updater & Changelog Invariants:**
    - Model rilis GitHub: `ianfrds/yotroapp`.
    - `package_info_plus: ^10.2.2` & `open_filex: ^4.7.0` mengelola deteksi versi dan instalasi paket.
-   - Versi saat ini di `pubspec.yaml` adalah `2.0.11+19` dengan `ChangelogData.currentVersion = '2.0.11'`.
+   - Versi saat ini di `pubspec.yaml` adalah `2.0.12+20` dengan `ChangelogData.currentVersion = '2.0.12'`.
    - Workflow `.github/workflows/build-apk.yml` hanya membangun branch/PR/manual-dispatch untuk validasi dengan keystore sementara. Workflow tidak merespons tag dan tidak menerbitkan GitHub Release.
    - Jangan distribusikan artifact GitHub Actions atau rilis `v2.0.3`; keduanya memakai keystore CI sementara. Produksi memakai APK lokal yang ditandatangani keystore produksi dan sudah diuji langsung di perangkat.
    - Publikasi produksi dilakukan manual melalui GitHub Release UI: tag harus cocok dengan versi, release non-draft/non-prerelease/latest, dan asset wajib bernama `yotro-app.apk`.

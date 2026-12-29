@@ -131,6 +131,9 @@ class TransactionProvider with ChangeNotifier {
       '${prefix}_${DateTime.now().microsecondsSinceEpoch}_${_idSequence++}';
   bool _isSyncingWithCloud = false;
   DateTime? _lastCloudSyncTime;
+  bool _hasPendingCloudClear = false;
+  String? _pendingCloudClearUserId;
+  bool _isClearingTransactions = false;
   bool _isLoading = true;
   TransactionType _analyticsTab = TransactionType.expense;
   Timer? _reminderTimer;
@@ -230,35 +233,49 @@ class TransactionProvider with ChangeNotifier {
     });
   }
 
-  int get recordingStreak {
-    if (_transactions.isEmpty) return 0;
+  int get recordingStreak => recordingStreakDetails().current;
 
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final yesterday = today.subtract(const Duration(days: 1));
-
-    final recordedDates = <DateTime>{};
-    for (final t in _transactions) {
-      final local = t.timestamp.toLocal();
-      recordedDates.add(DateTime(local.year, local.month, local.day));
+  ({
+    int current,
+    int best,
+    DateTime? startedOn,
+    Set<DateTime> recordedDays,
+  }) recordingStreakDetails({DateTime? now}) {
+    // Use UTC date keys for local calendar dates, so daylight saving changes
+    // do not affect the distance between two calendar days.
+    final localNow = (now ?? DateTime.now()).toLocal();
+    final today = DateTime.utc(localNow.year, localNow.month, localNow.day);
+    const day = Duration(days: 1);
+    final recordedDays = <DateTime>{};
+    for (final transaction in _transactions) {
+      final local = transaction.timestamp.toLocal();
+      final date = DateTime.utc(local.year, local.month, local.day);
+      if (!date.isAfter(today)) recordedDays.add(date);
     }
 
-    DateTime checkDate;
-    if (recordedDates.contains(today)) {
-      checkDate = today;
-    } else if (recordedDates.contains(yesterday)) {
-      checkDate = yesterday;
-    } else {
-      return 0;
+    final dates = recordedDays.toList()..sort();
+    var best = 0;
+    var run = 0;
+    DateTime? previous;
+    DateTime? runStart;
+    for (final date in dates) {
+      if (previous == date.subtract(day)) {
+        run++;
+      } else {
+        run = 1;
+        runStart = date;
+      }
+      best = math.max(best, run);
+      previous = date;
     }
 
-    int streak = 0;
-    while (recordedDates.contains(checkDate)) {
-      streak++;
-      checkDate = checkDate.subtract(const Duration(days: 1));
-    }
-
-    return streak;
+    final isActive = previous == today || previous == today.subtract(day);
+    return (
+      current: isActive ? run : 0,
+      best: best,
+      startedOn: isActive ? runStart : null,
+      recordedDays: recordedDays,
+    );
   }
 
   bool get shouldShowDailyReminder =>
@@ -267,6 +284,16 @@ class TransactionProvider with ChangeNotifier {
   bool get syncWalletToTransactions => _syncWalletToTransactions;
   bool get isSyncingWithCloud => _isSyncingWithCloud;
   DateTime? get lastCloudSyncTime => _lastCloudSyncTime;
+  bool get hasPendingCloudClear => _hasPendingCloudClear;
+  String? get pendingCloudClearUserId => _pendingCloudClearUserId;
+  bool get isClearingTransactions => _isClearingTransactions;
+
+  Future<void> markCloudClearCompleted() async {
+    if (!_hasPendingCloudClear && _pendingCloudClearUserId == null) return;
+    _hasPendingCloudClear = false;
+    _pendingCloudClearUserId = null;
+    await saveData();
+  }
   List<NotificationRule> get notificationRules => _notificationRules;
   List<PendingNotification> get pendingNotifications => _pendingNotifications
       .where((n) => n.status == PendingNotificationStatus.pending)
@@ -664,6 +691,8 @@ class TransactionProvider with ChangeNotifier {
           _lastCloudSyncTime =
               DateTime.tryParse(data['lastCloudSyncTime'] as String);
         }
+        _hasPendingCloudClear = data['hasPendingCloudClear'] as bool? ?? false;
+        _pendingCloudClearUserId = data['pendingCloudClearUserId'] as String?;
         if (data['dashboardViewMode'] != null) {
           final modeStr = data['dashboardViewMode'] as String;
           _dashboardViewMode = DashboardViewMode.values.firstWhere(
@@ -813,9 +842,7 @@ class TransactionProvider with ChangeNotifier {
     if (canUseNativePermission) {
       try {
         await NativeNotificationService.instance.initialize();
-        if (_isDailyReminderEnabled) {
-          _rescheduleDailyReminder();
-        }
+        await _rescheduleDailyReminder();
         if (_isNotificationReaderEnabled &&
             AppCapabilities.notificationReaderEnabled) {
           _startNotificationListener();
@@ -871,28 +898,10 @@ class TransactionProvider with ChangeNotifier {
 
   Future<void> _rescheduleDailyReminder() async {
     if (!canUseNativePermission) return;
-    try {
-      final clearCount =
-          _dailyReminderTimes.length > 20 ? _dailyReminderTimes.length + 5 : 20;
-      await NativeNotificationService.instance
-          .cancelAllDailyReminders(maxCount: clearCount);
-      if (!_isDailyReminderEnabled) return;
-      final skipToday = hasTransactionToday;
-      for (int i = 0; i < _dailyReminderTimes.length; i++) {
-        final parts = _dailyReminderTimes[i].split(':');
-        final hour = int.tryParse(parts[0]) ?? 18;
-        final minute = int.tryParse(parts.length > 1 ? parts[1] : '0') ?? 0;
-        await NativeNotificationService.instance.scheduleDailyReminder(
-          id: 8880 + i,
-          hour: hour,
-          minute: minute,
-          title: 'Pengingat Transaksi Harian',
-          body:
-              'Kamu belum mencatat transaksi hari ini. Yuk catat pengeluaran & pemasukanmu di Yotro!',
-          skipToday: skipToday,
-        );
-      }
-    } catch (_) {}
+    await NativeNotificationService.instance.replaceDailyReminders(
+      times: _isDailyReminderEnabled ? List.of(_dailyReminderTimes) : const [],
+      skipDay: hasTransactionToday ? DateTime.now() : null,
+    );
   }
 
   void _startNotificationListener() {
@@ -1228,6 +1237,8 @@ class TransactionProvider with ChangeNotifier {
         'syncWalletToTransactions': _syncWalletToTransactions,
         'manualWalletIds': _manualWalletIds.toList(),
         'lastCloudSyncTime': _lastCloudSyncTime?.toIso8601String(),
+        'hasPendingCloudClear': _hasPendingCloudClear,
+        'pendingCloudClearUserId': _pendingCloudClearUserId,
         'activityNotifications':
             _activityNotifications.map((a) => a.toJson()).toList(),
         'budget': _budget.toJson(),
@@ -1406,6 +1417,7 @@ class TransactionProvider with ChangeNotifier {
       reconcileWalletBalances(force: _syncWalletToTransactions);
       notifyListeners();
       await saveData();
+      await _rescheduleDailyReminder();
       return true;
     } catch (_) {
       return false;
@@ -1483,9 +1495,7 @@ class TransactionProvider with ChangeNotifier {
   }
 
   Future<void> _cancelAllAccountNotifications() async {
-    await NativeNotificationService.instance.cancelAllDailyReminders(
-      maxCount: _dailyReminderTimes.length > 20 ? _dailyReminderTimes.length + 5 : 20,
-    );
+    await NativeNotificationService.instance.replaceDailyReminders(times: const []);
     for (final s in _subscriptions) {
       await NativeNotificationService.instance.cancelSubscriptionReminders(s.id);
     }
@@ -1515,11 +1525,15 @@ class TransactionProvider with ChangeNotifier {
     _budget = BudgetModel(overallMonthlyLimit: 0.0, categoryBudgets: {});
     _pendingNotifications.clear();
     _activityNotifications.clear();
+    _manualWalletIds.clear();
     _userName = '';
     _userPhone = '';
     _userGender = 'Pria';
     _isOnboardingCompleted = false;
     _isGuestMode = false;
+    _hasPendingCloudClear = false;
+    _pendingCloudClearUserId = null;
+    _lastCloudSyncTime = null;
     notifyListeners();
     await saveData();
   }
@@ -1535,16 +1549,7 @@ class TransactionProvider with ChangeNotifier {
   }
 
   Future<void> clearAllData() async {
-    _transactions.clear();
-    for (final w in _wallets) {
-      w.balance = 0.0;
-    }
-    _budget = BudgetModel(overallMonthlyLimit: 0.0, categoryBudgets: {});
-    _pendingNotifications.clear();
-    _activityNotifications.clear();
-    unawaited(_rescheduleDailyReminder());
-    notifyListeners();
-    await saveData();
+    await _wipeFinancialHistory(resetBudget: true);
   }
 
   Future<void> resetToDefaults() async {
@@ -1562,6 +1567,9 @@ class TransactionProvider with ChangeNotifier {
     _notificationRules = NotificationRule.defaultRules;
     _pendingNotifications = [];
     _activityNotifications.clear();
+    _hasPendingCloudClear = false;
+    _pendingCloudClearUserId = null;
+    _lastCloudSyncTime = null;
     notifyListeners();
     await saveData();
   }
@@ -1631,9 +1639,7 @@ class TransactionProvider with ChangeNotifier {
     _hasNotificationPermission = false;
     _isDailyReminderEnabled = false;
     _isNotificationReaderEnabled = false;
-    await NativeNotificationService.instance.cancelAllDailyReminders(
-      maxCount: _dailyReminderTimes.length > 20 ? _dailyReminderTimes.length + 5 : 20,
-    );
+    await _rescheduleDailyReminder();
     notifyListeners();
     await saveData();
   }
@@ -1643,13 +1649,7 @@ class TransactionProvider with ChangeNotifier {
       return false;
     }
     _isDailyReminderEnabled = enabled;
-    if (enabled) {
-      await _rescheduleDailyReminder();
-    } else {
-      await NativeNotificationService.instance.cancelAllDailyReminders(
-        maxCount: _dailyReminderTimes.length > 20 ? _dailyReminderTimes.length + 5 : 20,
-      );
-    }
+    await _rescheduleDailyReminder();
     notifyListeners();
     await saveData();
     return true;
@@ -2073,12 +2073,66 @@ class TransactionProvider with ChangeNotifier {
   }
 
   Future<void> clearAllTransactions() async {
-    _transactions.clear();
-    for (final w in _wallets) {
-      w.balance = 0.0;
+    await _wipeFinancialHistory(resetBudget: false);
+  }
+
+  /// Clears transaction history, zeroes wallet balances, clears notification
+  /// logs, resets subscription paid status, and deletes corresponding Supabase
+  /// records (while preserving user profile, wallets, categories, and prefs).
+  Future<void> _wipeFinancialHistory({required bool resetBudget}) async {
+    if (_isClearingTransactions) return;
+    _isClearingTransactions = true;
+
+    try {
+      _transactions.clear();
+      for (final w in _wallets) {
+        w.balance = 0.0;
+      }
+      _manualWalletIds.clear();
+      _pendingNotifications.clear();
+      _activityNotifications.clear();
+      if (resetBudget) {
+        _budget = BudgetModel(overallMonthlyLimit: 0.0, categoryBudgets: {});
+      }
+      for (var i = 0; i < _subscriptions.length; i++) {
+        if (_subscriptions[i].lastPaidDate != null) {
+          _subscriptions[i] = _subscriptions[i].copyWith(clearLastPaidDate: true);
+        }
+      }
+
+      final shouldSyncCloud = SupabaseSyncService.canSync;
+      if (shouldSyncCloud) {
+        _hasPendingCloudClear = true;
+        _pendingCloudClearUserId = SupabaseAuthService.currentUser?.id;
+      } else {
+        _hasPendingCloudClear = false;
+        _pendingCloudClearUserId = null;
+      }
+
+      notifyListeners();
+      await saveData();
+      await _rescheduleDailyReminder();
+      for (final s in _subscriptions) {
+        unawaited(NativeNotificationService.instance.scheduleSubscriptionReminders(s));
+      }
+
+      if (shouldSyncCloud) {
+        final cleared = await SupabaseSyncService.clearCloudTransactionsAndResetWallets(
+          wallets: _wallets,
+          resetSubscriptionPaidDates: true,
+          resetBudget: resetBudget,
+        );
+        if (cleared) {
+          _hasPendingCloudClear = false;
+          _pendingCloudClearUserId = null;
+          _lastCloudSyncTime = DateTime.now();
+          await saveData();
+        }
+      }
+    } finally {
+      _isClearingTransactions = false;
+      notifyListeners();
     }
-    notifyListeners();
-    await saveData();
   }
 
   void toggleBalanceVisibility() {
@@ -2379,7 +2433,10 @@ class TransactionProvider with ChangeNotifier {
             (localW.balance - expectedNet).abs() <= 0.001;
         final cloudDiffersFromNet = (cloudW.balance - expectedNet).abs() > 0.001;
 
-        if (cloudW.balance == 0.0 && localW != null && localW.balance != 0.0) {
+        if (transactions == null &&
+            cloudW.balance == 0.0 &&
+            localW != null &&
+            localW.balance != 0.0) {
           cloudW.balance = localW.balance;
         } else if (localMatchesNet && cloudDiffersFromNet) {
           // Local balance matches transaction history while cloud wallet is stale
@@ -2598,9 +2655,10 @@ class TransactionProvider with ChangeNotifier {
       timestamp: date ?? DateTime.now(),
     );
 
+    final reminderUpdate = _rescheduleDailyReminder();
     notifyListeners();
     await saveData();
-    unawaited(_rescheduleDailyReminder());
+    await reminderUpdate;
     unawaited(() async {
       await SupabaseSyncService.syncSingleTransaction(tx);
       if (type == TransactionType.transfer &&
@@ -2667,9 +2725,10 @@ class TransactionProvider with ChangeNotifier {
       timestamp: DateTime.now(),
     );
 
+    final reminderUpdate = _rescheduleDailyReminder();
     notifyListeners();
     await saveData();
-    unawaited(_rescheduleDailyReminder());
+    await reminderUpdate;
     unawaited(() async {
       await SupabaseSyncService.syncSingleTransaction(tx, isDelete: true);
       if (tx.type == TransactionType.transfer &&

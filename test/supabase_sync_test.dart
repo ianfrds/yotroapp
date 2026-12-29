@@ -12,6 +12,7 @@ import 'package:money_tracker/models/wallet_model.dart';
 import 'package:money_tracker/providers/transaction_provider.dart';
 import 'package:money_tracker/screens/settings_screen.dart';
 import 'package:money_tracker/services/supabase_auth_service.dart';
+import 'package:money_tracker/services/supabase_sync_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -78,6 +79,47 @@ void main() {
       expect(provider.transactions.any((t) => t.id == 'tx_cloud_1'), isTrue);
       expect(provider.budget.overallMonthlyLimit, 2500000.0);
       expect(provider.lastCloudSyncTime, isNotNull);
+    });
+
+    test('Cloud timestamps preserve consecutive local dates around midnight',
+        () {
+      final provider = TransactionProvider();
+      addTearDown(provider.dispose);
+      final times = [
+        DateTime(2026, 12, 27, 23, 50),
+        DateTime(2026, 12, 28, 0, 10),
+        DateTime(2026, 12, 29, 23, 55),
+      ];
+      final transactions = <TransactionModel>[];
+
+      for (final time in times) {
+        final transaction = TransactionModel(
+          id: 'tx-${time.day}',
+          title: 'Belanja',
+          amount: 10000,
+          type: TransactionType.expense,
+          categoryId: 'food',
+          categoryName: 'Makanan',
+          walletId: 'w_bank',
+          timestamp: time,
+        );
+        final row = SupabaseSyncService.transactionToRow(
+          transaction,
+          'test-user',
+          '2026-12-30T00:00:00Z',
+        );
+        final timestamp = row['timestamp'] as String;
+        expect(timestamp, endsWith('Z'));
+        final local = DateTime.parse(timestamp).toLocal();
+        expect(local, time);
+        transactions.add(TransactionModel.fromJson({
+          ...transaction.toJson(),
+          'timestamp': local.toIso8601String(),
+        }));
+      }
+
+      provider.applyCloudSnapshot(transactions: transactions);
+      expect(provider.recordingStreakDetails(now: times.last).current, 3);
     });
 
     test('SupabaseAuthService password management tests', () async {

@@ -29,11 +29,11 @@ void main() {
 
   group('ChangelogModel & Semantic Versioning Tests', () {
     test('ChangelogData history contains accurate metadata', () {
-      expect(ChangelogData.currentVersion, '2.0.11');
+      expect(ChangelogData.currentVersion, '2.0.12');
       expect(ChangelogData.history, isNotEmpty);
 
       final current = ChangelogData.history.first;
-      expect(current.version, '2.0.11');
+      expect(current.version, '2.0.12');
       expect(current.isCurrent, isTrue);
       expect(current.features, isNotEmpty);
       expect(current.improvements, isNotEmpty);
@@ -107,8 +107,8 @@ void main() {
       expect(find.text('v${ChangelogData.currentVersion}'), findsOneWidget);
 
       final v105 = find.text('v1.0.5');
-      await tester.scrollUntilVisible(v105, 100,
-          scrollable: find.byType(Scrollable).last);
+      await tester.scrollUntilVisible(v105, 300,
+          scrollable: find.byType(Scrollable).last, maxScrolls: 100);
       await tester.pumpAndSettle();
       expect(v105, findsOneWidget);
     });

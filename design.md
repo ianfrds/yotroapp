@@ -393,6 +393,14 @@ Aplikasi mengadopsi standar pustaka komponen **Forui** (`forui: ^0.27.7`), yang 
     2. Riwayat Aktivitas Transaksi (masuk, keluar, transfer).
     3. Uji coba pengingat lokal.
 
+### 5.12 Streak Pencatatan
+
+- Tombol Beranda memakai label Manrope 12 px dan permukaan tipis tanpa outline. Frame diam dari Lottie berada sebelum angka dan tombol memakai area sentuh Material standar.
+- Detail memakai judul navigasi di tengah dan tombol kembali di kiri. Hero menumpuk api Lottie, angka Inter Tight, dan status pencatatan hari ini. Statistik memakai satu baris di antara pemisah halus. Konten dibatasi hingga 540 px.
+- Kalender mingguan dan progres target memakai `NestedCard` dengan token bawaan. Garis pendek menandai hari ini dan tiga segmen progres mewakili 0–7, 7–14, serta 14–30 hari.
+- Komposisi Lottie asli diputar sekali selama dua detik pada hero streak aktif. Ikon kecil, streak nol, dan mode kurangi animasi memakai frame diam.
+
+
 ## 6. Aturan Penegakan Anti-Slop (/antislop-ui)
 
 - **R-01 & R-10 (No Slop Gradients):** Dilarang membungkus keseluruhan halaman atau kartu biasa dengan gradien ungu/biru. Gradien hanya milik kartu virtual debit.

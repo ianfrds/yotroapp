@@ -17,7 +17,7 @@ class ChangelogItem {
 }
 
 class ChangelogData {
-  static const String currentVersion = '2.0.11';
+  static const String currentVersion = '2.0.12';
 
   static ChangelogItem? getRelease(String tagOrVersion) {
     final clean =
@@ -30,10 +30,26 @@ class ChangelogData {
 
   static const List<ChangelogItem> history = [
     ChangelogItem(
+      version: '2.0.12',
+      date: '29 Desember 2026',
+      title: 'Streak Pencatatan Interaktif, Native Alarm Pengingat, & Normalisasi UTC Cloud',
+      isCurrent: true,
+      features: [
+        'Halaman & Tombol Streak Pencatatan di Beranda: pantau api streak animasi Lottie, rekor terbaik, tanggal mulai, kalender mingguan, dan target milestone 7/14/30 hari.',
+        'Native Android AlarmManager (DailyReminderReceiver): pengingat transaksi harian lebih andal di background serta otomatis terjadwal ulang saat boot, update app, atau ubah zona waktu.',
+      ],
+      improvements: [
+        'Normalisasi timestamp transaksi ke UTC saat unggah ke Supabase dan kembali ke waktu lokal saat pull cloud agar lintas zona waktu tetap akurat.',
+        'Perhitungan streak pencatatan memakai kunci tanggal UTC sehingga bebas pergeseran DST.',
+        'Antrean sinkronisasi jadwal pengingat harian (replaceDailyReminders) dan pembersihan alarm legacy.',
+        'Fitur Kosongkan Riwayat Transaksi kini ikut menghapus transaksi, mereset saldo dompet ke nol, dan mengosongkan status lunas tagihan di Supabase (dengan dukungan antrean offline) sambil mempertahankan profil, kategori, daftar dompet, dan budget.',
+      ],
+    ),
+    ChangelogItem(
       version: '2.0.11',
       date: '26 November 2026',
       title: 'Halaman Detail Dompet, Konsistensi FAB, & Perbaikan Pengingat Harian/Tagihan',
-      isCurrent: true,
+      isCurrent: false,
       features: [
         'Halaman baru Detail Dompet: ketuk dompet manapun untuk melihat info saldo, total pemasukan & pengeluaran dompet, filter transaksi, dan seluruh riwayat transaksi dompet tersebut.',
         'Floating Action Button (+) seragam di pojok kanan bawah untuk menu Dompet, Tagihan, dan Budget.',

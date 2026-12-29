@@ -3652,7 +3652,7 @@ class SettingsScreen extends StatelessWidget {
               ),
             ),
             child: Text(
-              'Seluruh catatan transaksi (${provider.transactions.length} item) akan dihapus permanen dan saldo rekening dinolkan. Tindakan ini tidak dapat dibatalkan.',
+              'Seluruh catatan transaksi (${provider.transactions.length} item) dan riwayat aktivitas di perangkat & cloud akan dihapus permanen serta saldo dompet dinolkan. Profil akun, daftar dompet, dan kategori tetap tersimpan.',
               style: GoogleFonts.manrope(
                 color: isDark ? const Color(0xFFFECACA) : const Color(0xFF991B1B),
                 fontSize: 12.5,
@@ -3703,13 +3703,19 @@ class SettingsScreen extends StatelessWidget {
                       ),
                     ),
                     onPressed: () async {
+                      if (provider.isClearingTransactions) return;
                       await provider.clearAllTransactions();
                       if (context.mounted) {
                         Navigator.pop(context);
+                        final queuedOffline = provider.hasPendingCloudClear;
                         AppSnackBar.show(
                           context,
-                          'Seluruh transaksi berhasil dikosongkan.',
-                          type: SnackBarType.danger,
+                          queuedOffline
+                              ? 'Riwayat lokal dikosongkan. Cloud akan disinkronkan saat online.'
+                              : 'Seluruh transaksi berhasil dikosongkan.',
+                          type: queuedOffline
+                              ? SnackBarType.warning
+                              : SnackBarType.danger,
                         );
                       }
                     },

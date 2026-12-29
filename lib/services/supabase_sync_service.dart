@@ -165,6 +165,28 @@ class SupabaseSyncService {
         debugPrint('[SupabaseSyncService] Error fetching profile: $e');
       }
 
+      // Flush pending cloud clear before pulling data so wiped history does not reload
+      final shouldFlushPendingClear = provider.hasPendingCloudClear &&
+          (provider.pendingCloudClearUserId == null ||
+              provider.pendingCloudClearUserId == user.id);
+      if (shouldFlushPendingClear) {
+        final flushed = await clearCloudTransactionsAndResetWallets(
+          wallets: provider.wallets,
+          resetSubscriptionPaidDates: true,
+        );
+        if (!flushed) {
+          debugPrint('[SupabaseSyncService] Pending cloud clear gagal/offline; membatalkan pull agar data lokal kosong tidak tertimpa.');
+          return false;
+        }
+        await provider.markCloudClearCompleted();
+        if (provider.transactions.isNotEmpty) {
+          await syncTransactions(provider.transactions, throwOnError: true);
+          await syncWallets(provider.wallets);
+        } else if (provider.wallets.any((w) => w.balance != 0.0)) {
+          await syncWallets(provider.wallets);
+        }
+      }
+
       // 1. Fetch Wallets
       final walletRes = await _client!
           .from('wallets')
@@ -229,7 +251,9 @@ class SupabaseSyncService {
               fromWalletId: row['from_wallet_id'] as String?,
               toWalletId: row['to_wallet_id'] as String?,
               note: EncryptionService.decryptString(row['note'] as String?, user.id),
-              timestamp: DateTime.tryParse(row['timestamp'] as String? ?? '') ?? DateTime.now(),
+              timestamp: DateTime.tryParse(row['timestamp'] as String? ?? '')
+                      ?.toLocal() ??
+                  DateTime.now(),
             );
           })
           .toList();
@@ -274,11 +298,18 @@ class SupabaseSyncService {
         debugPrint('[SupabaseSyncService] Skip/Error fetching subscriptions: $e');
       }
 
+      final hasEstablishedCloudAccount = fetchedWallets.isNotEmpty ||
+          fetchedCategories.isNotEmpty ||
+          budgetRes != null ||
+          (fetchedSubscriptions != null && fetchedSubscriptions.isNotEmpty);
+
       // Merge / Apply to Provider
       provider.applyCloudSnapshot(
         wallets: fetchedWallets.isNotEmpty ? fetchedWallets : null,
         categories: fetchedCategories.isNotEmpty ? fetchedCategories : null,
-        transactions: fetchedTransactions.isNotEmpty ? fetchedTransactions : null,
+        transactions: (fetchedTransactions.isNotEmpty || hasEstablishedCloudAccount)
+            ? fetchedTransactions
+            : null,
         budget: budgetRes != null ? fetchedBudget : null,
         subscriptions: fetchedSubscriptions,
         userName: profileName,
@@ -299,7 +330,8 @@ class SupabaseSyncService {
     }
   }
 
-  static Map<String, dynamic> _transactionToRow(
+  @visibleForTesting
+  static Map<String, dynamic> transactionToRow(
     TransactionModel tx,
     String userId,
     String nowIso,
@@ -316,7 +348,7 @@ class SupabaseSyncService {
       'from_wallet_id': tx.fromWalletId,
       'to_wallet_id': tx.toWalletId,
       'note': tx.note.isNotEmpty ? EncryptionService.encryptString(tx.note, userId) : '',
-      'timestamp': tx.timestamp.toIso8601String(),
+      'timestamp': tx.timestamp.toUtc().toIso8601String(),
       'updated_at': nowIso,
     };
   }
@@ -337,7 +369,7 @@ class SupabaseSyncService {
         final chunk = transactions
             .skip(i)
             .take(batchSize)
-            .map((t) => _transactionToRow(t, user.id, now))
+            .map((t) => transactionToRow(t, user.id, now))
             .toList();
         await _client!.from('transactions').upsert(chunk);
       }
@@ -366,7 +398,7 @@ class SupabaseSyncService {
       } else {
         await _client!
             .from('transactions')
-            .upsert(_transactionToRow(tx, user.id, DateTime.now().toIso8601String()));
+            .upsert(transactionToRow(tx, user.id, DateTime.now().toIso8601String()));
       }
     } catch (e) {
       debugPrint('[SupabaseSyncService] Error saat syncSingleTransaction: $e');
@@ -645,6 +677,76 @@ class SupabaseSyncService {
       debugPrint('[SupabaseSyncService] Deleted subscription $subscriptionId from cloud');
     } catch (e) {
       debugPrint('[SupabaseSyncService] Error saat deleteSubscriptionFromCloud: $e');
+    }
+  }
+
+  /// Clear all cloud transactions and reset cloud wallet balances to zero
+  /// while preserving user profile, wallet definitions, categories, and settings.
+  static Future<bool> clearCloudTransactionsAndResetWallets({
+    List<WalletModel>? wallets,
+    bool resetSubscriptionPaidDates = true,
+    bool resetBudget = false,
+  }) async {
+    if (!canSync) return false;
+    final user = SupabaseAuthService.currentUser;
+    if (user == null) return false;
+
+    try {
+      final now = DateTime.now().toUtc().toIso8601String();
+
+      await _client!
+          .from('transactions')
+          .delete()
+          .eq('user_id', user.id);
+
+      await _client!
+          .from('wallets')
+          .update({
+            'balance': 0.0,
+            'updated_at': now,
+          })
+          .eq('user_id', user.id);
+
+      if (wallets != null && wallets.isNotEmpty) {
+        final walletRows = wallets
+            .map((w) => {
+                  'id': w.id,
+                  'user_id': user.id,
+                  'name': w.name,
+                  'type': w.type,
+                  'balance': 0.0,
+                  'updated_at': now,
+                })
+            .toList();
+        await _client!.from('wallets').upsert(walletRows);
+      }
+
+      if (resetSubscriptionPaidDates) {
+        try {
+          await _client!
+              .from('subscriptions')
+              .update({
+                'last_paid_date': null,
+                'updated_at': now,
+              })
+              .eq('user_id', user.id);
+        } catch (e) {
+          debugPrint('[SupabaseSyncService] Skip reset subscription paid dates: $e');
+        }
+      }
+
+      if (resetBudget) {
+        await _client!
+            .from('budgets')
+            .delete()
+            .eq('user_id', user.id);
+      }
+
+      debugPrint('[SupabaseSyncService] Cleared cloud transactions and reset wallet balances for ${user.id}');
+      return true;
+    } catch (e) {
+      debugPrint('[SupabaseSyncService] Error saat clearCloudTransactionsAndResetWallets: $e');
+      return false;
     }
   }
 }
